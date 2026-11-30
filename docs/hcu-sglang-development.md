@@ -5070,6 +5070,25 @@ CPU 反例与回归：固定官方冷启动迭代入口下，INT8 权重 4、sca
 导览构建改为规范化 CRLF/LF 输入并固定 LF 输出，增加两种换行生成相同快照
 的回归，避免平台和提交换行差异导致假 stale。Linux 导览 7 项测试通过。
 本轮未执行浏览器布局复验；导览布局模板未修改。
+
+## 2026-11-30 GLM5-Next INT4 在线换权复审修复
+
+在 plugin `f07abfa` 和 adapter `5c8a469` 上，scheduler 在磁盘、张量、
+分布式、IPC 换权和开启换权会话前检查所选 runner。如果 target 或 draft
+使用 plugin 的 `slimquant_w4a8`，在进入官方更新流程前返回失败。worker
+沿用官方公用的在线换权兼容性检查，直接调用张量及磁盘更新也会在写入前
+收到相同拒绝。其他 provider 保留官方路径。
+
+量化校验先识别显式参数或官方已规范化的 checkpoint 方法名，再为 HCU
+SlimQuant 执行对应兼容处理。官方 SGLang v0.5.22 的 CPU 校验复现覆盖
+HIP 推断、HIP 显式参数和 CUDA 语义推断。
+
+CPU 回归覆盖普通 target 搭配 SlimQuant draft 的整组预检，以及 worker
+直接换权时参数与模型路径保持不变。Tokenizer 回归直接断言旧 render-only
+接线会使用共享 tokenizer 编码 assistant 前缀，新接线使用隔离实例。保留
+并发观测、token IDs、缓存和 lossy 分支检查。
+
+本轮未执行 GPU 服务验证、各 rank 调用对齐、换输入 Graph 重放、性能和真实请求精度验收。
 完整工具 unittest 在无第三方依赖的 CPU 解释器中，候选 237 项与原候选基线
 236 项均有相同的 17 个错误、37 个跳过：13 个错误为缺少 Torch / NumPy，
 4 个为既有测试中的 `get_parallel` 未定义。失败测试集合逐项一致，无新增错误，

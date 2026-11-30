@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from functools import cache
+from functools import cache, partial
 from typing import Any, Callable
 
 
@@ -132,7 +132,11 @@ def around_get_quantization_config(
 
 def around_verify_quantization(original: Callable[..., Any], model_config):
     install_quantization_method()
-    if getattr(model_config, "quantization", None) not in _HCU_QUANTIZATION_NAMES:
+    name = getattr(model_config, "quantization", None)
+    if name is None:
+        metadata = getattr(model_config, "hf_quant_config", None) or {}
+        name = metadata.get("quant_method")
+    if not isinstance(name, str) or name.lower() not in _HCU_QUANTIZATION_NAMES:
         return original(model_config)
 
     module = sys.modules.get("sglang.srt.configs.model_config")
@@ -159,17 +163,32 @@ def around_get_all_weights(original, loader, model_config, model):
     return weights
 
 
-def around_update_weights_from_disk(original, runner, *args, **kwargs):
-    config = getattr(runner.get_model(), "quant_config", None)
+def _slimquant_online_update_error(model):
+    config = getattr(model, "quant_config", None)
     if (
         type(config).__module__.startswith("hcu_sglang.layers.quantization.")
         and getattr(config, "get_name", lambda: None)() == SLIMQUANT_NAME
     ):
-        return False, (
-            "Online disk weight updates are unsupported for the HCU SlimQuant provider; "
-            "restart the service with the new checkpoint. No weights were changed."
+        return (
+            "Online weight updates are unsupported for the HCU SlimQuant provider; "
+            "restart the service with the new checkpoint."
         )
-    return original(runner, *args, **kwargs)
+    return None
+
+
+def around_derived_weight_cache_error(original, model=None):
+    return _slimquant_online_update_error(model) or original(model)
+
+
+def around_scheduler_weight_update(original, scheduler, recv_req, *, response_name):
+    for role, runner in scheduler._select_runners(getattr(recv_req, "selector", "all")):
+        error = _slimquant_online_update_error(runner.weight_updater.get_model())
+        if error is not None:
+            from sglang.srt.managers import io_struct
+
+            response_type = getattr(io_struct, response_name)
+            return response_type(success=False, message=f"{role}: {error}")
+    return original(scheduler, recv_req)
 
 
 def register_hooks() -> None:
@@ -192,7 +211,20 @@ def register_hooks() -> None:
     )
     HookRegistry.register(
         "sglang.srt.model_executor.model_runner_components.weight_updater."
-        "WeightUpdater.update_weights_from_disk",
-        around_update_weights_from_disk,
+        "_unsupported_derived_weight_cache_error",
+        around_derived_weight_cache_error,
         HookType.AROUND,
     )
+    for method, response in (
+        ("update_weights_from_disk", "UpdateWeightFromDiskReqOutput"),
+        ("update_weights_from_tensor", "UpdateWeightsFromTensorReqOutput"),
+        ("update_weights_from_distributed", "UpdateWeightsFromDistributedReqOutput"),
+        ("update_weights_from_ipc", "UpdateWeightsFromIPCReqOutput"),
+        ("begin_weight_update", "BeginWeightUpdateReqOutput"),
+    ):
+        HookRegistry.register(
+            "sglang.srt.managers.scheduler_components.weight_updater."
+            f"SchedulerWeightUpdaterManager.{method}",
+            partial(around_scheduler_weight_update, response_name=response),
+            HookType.AROUND,
+        )

@@ -81,7 +81,6 @@ def stress(service,n=64,operation=None,gold=None):
     assert not writer.is_alive()
     return errors+background_errors
 before=stress(baseline)
-assert any('Already borrowed' in x for x in before),before
 spec=importlib.util.spec_from_file_location('isolation',root/'hcu_sglang/tokenizer_concurrency.py')
 fix=importlib.util.module_from_spec(spec); spec.loader.exec_module(fix)
 spec=importlib.util.spec_from_file_location('native_hooks',upstream/'python/sglang/srt/plugins/hook_registry.py')
@@ -116,10 +115,15 @@ render_only_type._render_and_encode_chat_template=lambda self,*args,**kw:fix.aro
 render_only=render_only_type(copy.deepcopy(tokenizer))
 fix.around_initialize(lambda self:None,render_only)
 before_scope=stress(render_only,64,chat_request,chat_gold)
-assert any('Already borrowed' in error for error in before_scope),before_scope
 after_scope=stress(fixed,128,chat_request,chat_gold)
 assert not after_scope,after_scope
-assert chat_request(fixed)==chat_gold
+shared = render_only.tokenizer_manager.tokenizer
+with patch.object(shared, "encode", wraps=shared.encode) as encode:
+    assert chat_request(render_only) == chat_gold
+    encode.assert_called_once_with(request_messages[-1][1])
+with patch.object(tokenizer, "encode", wraps=tokenizer.encode) as encode:
+    assert chat_request(fixed) == chat_gold
+    encode.assert_not_called()
 private=fixed._hcu_chat_tokenizer_local.view
 assert private._hcu_chat_tokenizer_isolated
 assert fix.around_render(lambda self:self,private) is private
