@@ -217,7 +217,7 @@ def category(name: str) -> str:
 def build(root: Path) -> str:
     root = root.resolve()
     files = source_files(root)
-    contents = {p.relative_to(root).as_posix(): p.read_bytes().decode("utf-8") for p in files}
+    contents = {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8") for p in files}
     folders = {parent.as_posix() for name in contents for parent in Path(name).parents if parent.as_posix() != "."}
     known = set(contents) | folders
     catalog = []
@@ -259,7 +259,7 @@ def main() -> int:
         print("Guide is up to date")
         return 0
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(rendered, encoding="utf-8")
+    output.write_text(rendered, encoding="utf-8", newline="\n")
     print("Built offline guide: {}".format(output.name))
     return 0
 

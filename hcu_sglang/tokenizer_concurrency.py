@@ -27,6 +27,11 @@ def around_initialize(original, self, *args, **kwargs):
 def around_render(original, self, *args, **kwargs):
     if not hasattr(self, "_hcu_chat_tokenizer_local"):
         return original(self, *args, **kwargs)
+    if (
+        getattr(self, "_hcu_chat_tokenizer_isolated", False)
+        and self._hcu_chat_tokenizer_pid == os.getpid()
+    ):
+        return original(self, *args, **kwargs)
     if self._hcu_chat_tokenizer_pid != os.getpid():
         self._hcu_chat_tokenizer_pid = os.getpid()
         self._hcu_chat_tokenizer_lock = threading.Lock()
@@ -40,6 +45,7 @@ def around_render(original, self, *args, **kwargs):
         view.tokenizer_manager = copy.copy(self.tokenizer_manager)
         view.tokenizer_manager.tokenizer = tokenizer
         view._chat_template_cache = OrderedDict()
+        view._hcu_chat_tokenizer_isolated = True
         local.view = view
         logger.info(
             "GLM5 isolated tokenizer pid=%s thread=%s backend=%s",
@@ -63,5 +69,10 @@ def register_hooks():
     HookRegistry.register(
         "sglang.srt.entrypoints.openai.serving_chat.OpenAIServingChat."
         "_render_and_encode_chat_template",
+        around_render, HookType.AROUND,
+    )
+    HookRegistry.register(
+        "sglang.srt.entrypoints.openai.serving_chat.OpenAIServingChat."
+        "_apply_jinja_template",
         around_render, HookType.AROUND,
     )

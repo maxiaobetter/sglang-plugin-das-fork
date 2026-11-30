@@ -1,4 +1,5 @@
 import os
+import re
 from typing import Any, Dict, List, Optional
 
 import torch
@@ -322,6 +323,9 @@ class SlimQuantW4A8Int8Config(QuantizationConfig):
         return SlimQuantW4A8Int8MoEMethod(self)
 
     def convert_weights(self, weights):
+        if not self._hcu_mixed_quantization:
+            yield from self._convert_legacy_weights(weights)
+            return
         if not self.w4_dir:
             yield from weights
             return
@@ -341,6 +345,31 @@ class SlimQuantW4A8Int8Config(QuantizationConfig):
                 yield name.removesuffix(".scales") + ".weight_scale", tensor.float() / 16
             else:
                 yield name, tensor
+
+    def _convert_legacy_weights(self, weights):
+        pending_weights = {}
+        pending_scales = {}
+        for name, tensor in weights:
+            base = name.removesuffix("_scale") if name.endswith(".weight_scale") else name
+            if re.search(r"\.mlp\.experts\.\d+\.(?:gate_proj|up_proj|down_proj)\.weight$", base):
+                yield name, tensor
+                continue
+            if name.endswith(".weight_scale"):
+                pending_scales[base] = tensor
+            elif name.endswith(".weight") and tensor.dtype == torch.int8:
+                pending_weights[name] = tensor
+            else:
+                yield name, tensor
+                continue
+            if base in pending_weights and base in pending_scales:
+                weight = pending_weights.pop(base)
+                scale = pending_scales.pop(base)
+                if scale.shape not in ((weight.shape[0], 1), ()):
+                    raise ValueError(f"Invalid legacy SlimQuant scale shape: {base}")
+                yield base, (weight.float() * scale.float()).to(torch.bfloat16)
+        if pending_weights or pending_scales:
+            unresolved = sorted(set(pending_weights) | set(pending_scales))
+            raise ValueError(f"Unpaired legacy SlimQuant weight/scale: {unresolved[:8]}")
 
     def get_scaled_act_names(self) -> List[str]:
         return []

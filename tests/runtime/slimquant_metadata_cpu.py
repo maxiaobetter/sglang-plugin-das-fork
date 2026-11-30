@@ -49,7 +49,7 @@ class UnquantizedMoE:
     pass
 
 
-scope = dict(torch=torch, os=os, QuantizationConfig=BaseConfig, LinearBase=Linear,
+scope = dict(torch=torch, os=os, re=re, QuantizationConfig=BaseConfig, LinearBase=Linear,
              FusedMoEMethodBase=MethodBase, W8a8GetCacheJSON=lambda: None,
              get_bool_env_var=lambda key: False)
 config_path = ROOT / "hcu_sglang/layers/quantization/slimquant_w4a8.py"

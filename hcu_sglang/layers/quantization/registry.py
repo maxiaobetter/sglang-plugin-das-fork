@@ -159,6 +159,19 @@ def around_get_all_weights(original, loader, model_config, model):
     return weights
 
 
+def around_update_weights_from_disk(original, runner, *args, **kwargs):
+    config = getattr(runner.get_model(), "quant_config", None)
+    if (
+        type(config).__module__.startswith("hcu_sglang.layers.quantization.")
+        and getattr(config, "get_name", lambda: None)() == SLIMQUANT_NAME
+    ):
+        return False, (
+            "Online disk weight updates are unsupported for the HCU SlimQuant provider; "
+            "restart the service with the new checkpoint. No weights were changed."
+        )
+    return original(runner, *args, **kwargs)
+
+
 def register_hooks() -> None:
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
@@ -175,5 +188,11 @@ def register_hooks() -> None:
     HookRegistry.register(
         "sglang.srt.model_loader.loader.DefaultModelLoader._get_all_weights",
         around_get_all_weights,
+        HookType.AROUND,
+    )
+    HookRegistry.register(
+        "sglang.srt.model_executor.model_runner_components.weight_updater."
+        "WeightUpdater.update_weights_from_disk",
+        around_update_weights_from_disk,
         HookType.AROUND,
     )
