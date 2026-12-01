@@ -37,6 +37,13 @@ class CatalogParser(HTMLParser):
 
 
 class GuideTests(unittest.TestCase):
+    def test_crlf_and_lf_inputs_generate_the_same_snapshot(self):
+        baseline = build(self.root)
+        for path in source_files(self.root):
+            data = path.read_bytes().replace(b"\r\n", b"\n")
+            path.write_bytes(data.replace(b"\n", b"\r\n"))
+        self.assertEqual(build(self.root), baseline)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

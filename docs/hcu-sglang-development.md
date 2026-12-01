@@ -5010,3 +5010,88 @@ audio Q、video Q、video MLP up 三种权重形状和合成 FP8 数据从空缓
 一致，NaN 位置一致。`2**31` 元素的最后一块也通过同一参考检查。
 独立反量化调用的 `torch.compile(fullgraph=True)` 三组尺寸对拍通过。
 本轮验证覆盖算子数值、JIT 复用和编译冒烟，整模型冷启动与端到端性能沿用此前各自的测量记录。
+
+## 2026-11-27 GLM5-Next INT4 修复迁至 feature 分支
+
+本候选从 `maxiaobetter/sglang-plugin-das-fork` 的
+`feat/glm53-flash-int4-base`（`1c07eb2f`）建立干净分支，迁入此前运行组合的
+SlimQuant DeepEP HIPC、MTP INT8 方法判定及 tokenizer 线程隔离修复。
+旧组合基线为 `43bb7b8c`；两者历史已分叉，本次不复制旧私有 GLM 模型目录。
+
+量化接线单独提交：当前目标配置原先丢弃 checkpoint metadata，因此需保留
+`w4_dir`、`ignore`、`moe_int8_layers`，沿官方 mapper 更新 MTP 专家前缀，
+并用 loader AROUND Hook 转换打包 INT4 权重及 scale。没有上述 metadata 时保留
+目标原有方法选择。明确排除整个视觉塔时，视觉子层保持未量化；其他 ignore
+匹配沿用官方规则。HIPC 仍由已有 DeepGEMM/DeepEP 开关和 HCU 条件选择。
+MTP 仅在配置与实际方法均满足条件时进入 INT8 分支。
+
+并发修复通过正式 AROUND Hook 在 serving-chat 初始化时保存独立 tokenizer
+种子，各请求线程使用自己的 tokenizer 与模板缓存；仅作用于 HCU 下的
+`glm5_next` fast tokenizer。没有新增环境变量，其他模型和 slow tokenizer
+回到已有实现。独立 tokenizer 会增加 CPU 内存，不能从短测推断长期内存上限。
+
+2026-11-27 CPU 检查：metadata 回归使用真实官方 WeightsMapper、ignore 规则及
+INT8 方法构造，覆盖 MTP 前缀、HIPC 选择、loader 转换与缺省回退。
+tokenizer 回归调用真实官方 render 方法、HookRegistry 和 HF fast tokenizer，
+基线复现 `Already borrowed`，修复后 8 线程 128 条请求无错误，token IDs 一致，
+缓存、lossy 与其他模型回退通过。昂贵计算边界使用替身，未执行 GPU kernel。
+
+本次目标组合未重新启动服务，也未重新测量 Graph、完整精度或吞吐。
+此前其他提交组合的 GPQA/OCRBench 和性能数据不作为此候选的验收成绩。
+
+## 2026-11-30 GLM5-Next INT4 PR review 修复
+
+在候选 `8782463` 上补齐两处 P1：旧 SlimQuant 配置只声明量化方法时，
+非专家 INT8 线性权重与 `.weight_scale` 配对反量化为 BF16，保持未量化 Linear
+的数值语义；支持 scale 先到或后到，缺少配对项报错，专家打包权重及其 scale
+保持原数据。带明确混合量化 metadata / `w4_dir` 的配置沿原格式处理。
+迭代器只缓冲尚未配对的线性权重与 scale，其峰值内存受 checkpoint 排列影响。
+
+当前 SlimQuant provider 明确不支持在线磁盘换权：正式 Hook 接入官方
+`WeightUpdater.update_weights_from_disk`，在修改模型路径、参数或 Graph 前返回
+失败及重启提示。冷启动转换不会被误当成在线换权支持；其他 provider 透传原实现。
+重复权重重排和换权后 Graph 重建仍需另行实现与 GPU 验证。
+
+plugin 注册开始时清除就绪标志，完整注册结束后置位，与 adapter 的 provider
+就绪 guard 配套。单纯发现入口、部分注册成功都不能作为接管完成的依据。
+
+tokenizer 隔离范围扩至完整 `_apply_jinja_template` 请求处理，覆盖模板编码后
+的 `continue_final_message` 前缀编码与多模态 prompt decode。嵌套 render Hook
+复用同一个线程独立 tokenizer；其他模型 / slow tokenizer 沿原流程。
+
+CPU 反例与回归：固定官方冷启动迭代入口下，INT8 权重 4、scale 0.25 的
+旧路径输出为 4，修复后实际 BF16 线性输出为 1；两种配对顺序、缺失项拒绝、
+专家数据保持通过。正式 HookRegistry 接线后的官方在线更新入口明确失败，
+模型路径和参数不变；其他 provider 到达原更新实现。
+真实官方 Jinja 请求方法与 HF fast tokenizer 下，旧 render-only 隔离仍复现
+`Already borrowed`；新请求范围 8 线程 128 条零错误，token IDs 与参考一致，
+同时保留原 render 128 条、缓存、lossy 和其他模型回退检查。
+
+导览构建改为规范化 CRLF/LF 输入并固定 LF 输出，增加两种换行生成相同快照
+的回归，避免平台和提交换行差异导致假 stale。Linux 导览 7 项测试通过。
+本轮未执行浏览器布局复验；导览布局模板未修改。
+
+## 2026-11-30 GLM5-Next INT4 在线换权复审修复
+
+在 plugin `f07abfa` 和 adapter `5c8a469` 上，scheduler 在磁盘、张量、
+分布式、IPC 换权和开启换权会话前检查所选 runner。如果 target 或 draft
+使用 plugin 的 `slimquant_w4a8`，在进入官方更新流程前返回失败。worker
+沿用官方公用的在线换权兼容性检查，直接调用张量及磁盘更新也会在写入前
+收到相同拒绝。其他 provider 保留官方路径。
+
+量化校验先识别显式参数或官方已规范化的 checkpoint 方法名，再为 HCU
+SlimQuant 执行对应兼容处理。官方 SGLang v0.5.22 的 CPU 校验复现覆盖
+HIP 推断、HIP 显式参数和 CUDA 语义推断。
+
+CPU 回归覆盖普通 target 搭配 SlimQuant draft 的整组预检，以及 worker
+直接换权时参数与模型路径保持不变。Tokenizer 回归直接断言旧 render-only
+接线会使用共享 tokenizer 编码 assistant 前缀，新接线使用隔离实例。保留
+并发观测、token IDs、缓存和 lossy 分支检查。
+
+本轮未执行 GPU 服务验证、各 rank 调用对齐、换输入 Graph 重放、性能和真实请求精度验收。
+完整工具 unittest 在无第三方依赖的 CPU 解释器中，候选 237 项与原候选基线
+236 项均有相同的 17 个错误、37 个跳过：13 个错误为缺少 Torch / NumPy，
+4 个为既有测试中的 `get_parallel` 未定义。失败测试集合逐项一致，无新增错误，
+但完整工具套件未全部通过。独立 Torch 张量与 tokenizer 回归使用另一个配有
+实际依赖的 CPU 测试解释器运行，不能混为同一测试环境。
+GPU 服务、Graph、完整精度和性能未重测，不外推 CPU 回归结论。

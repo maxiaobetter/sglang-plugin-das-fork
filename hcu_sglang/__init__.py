@@ -7,6 +7,8 @@ logger = logging.getLogger(__name__)
 
 def register() -> None:
     """Entry point for sglang.srt.plugins (called by load_plugins)."""
+    global _slimquant_provider_ready
+    _slimquant_provider_ready = False
     from hcu_sglang import hook_guard
 
     hook_guard.install()
@@ -35,6 +37,7 @@ def register() -> None:
         server_args,
         server_args_hooks,
         speculative_compat,
+        tokenizer_concurrency,
     )
     from hcu_sglang import jit_overlay_loader
     from hcu_sglang.layers.attention import (
@@ -80,6 +83,7 @@ def register() -> None:
     server_args.register()
     server_args_hooks.register()
     speculative_compat.register_hooks()
+    tokenizer_concurrency.register_hooks()
     multimodal_processor.register_hooks()
     batch_overlap.register_hooks()
     quick_all_reduce.register_hooks()
@@ -227,4 +231,5 @@ def register() -> None:
     qwen4_exp.register_hooks()
     from hcu_sglang import speculative_dspark
     speculative_dspark.register_hooks()
+    _slimquant_provider_ready = True
     logger.info("[hcu_sglang] optimization hooks registered")

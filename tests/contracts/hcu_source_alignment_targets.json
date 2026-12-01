@@ -1,5 +1,15 @@
 {
   "expected_hook_targets": [
+    "sglang.srt.entrypoints.openai.serving_chat.OpenAIServingChat.__init__",
+    "sglang.srt.entrypoints.openai.serving_chat.OpenAIServingChat._apply_jinja_template",
+    "sglang.srt.entrypoints.openai.serving_chat.OpenAIServingChat._render_and_encode_chat_template",
+    "sglang.srt.model_loader.loader.DefaultModelLoader._get_all_weights",
+    "sglang.srt.model_executor.model_runner_components.weight_updater._unsupported_derived_weight_cache_error",
+    "sglang.srt.managers.scheduler_components.weight_updater.SchedulerWeightUpdaterManager.begin_weight_update",
+    "sglang.srt.managers.scheduler_components.weight_updater.SchedulerWeightUpdaterManager.update_weights_from_disk",
+    "sglang.srt.managers.scheduler_components.weight_updater.SchedulerWeightUpdaterManager.update_weights_from_distributed",
+    "sglang.srt.managers.scheduler_components.weight_updater.SchedulerWeightUpdaterManager.update_weights_from_ipc",
+    "sglang.srt.managers.scheduler_components.weight_updater.SchedulerWeightUpdaterManager.update_weights_from_tensor",
     "sglang.kernels.jit.utils.arch.get_default_target_flags",
     "sglang.kernels.jit.utils.compile.loader.load_jit",
     "sglang.kernels.ops.attention.dsa.index_buf_accessor._set_k_and_s_triton",
