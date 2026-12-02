@@ -20,9 +20,21 @@ def around_enable_combine_down_gemm(original: Callable[..., bool], cls: type) ->
     return original(cls)
 
 
+
+def around_compute_overlap_args(original, dispatch_output, alt_stream):
+    if is_hcu() and dispatch_output.hidden_states.dim() == 2:
+        return None, None, {}
+    return original(dispatch_output, alt_stream)
+
+
 def register_hooks() -> None:
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
+    HookRegistry.register(
+        "sglang.srt.batch_overlap.single_batch_overlap.compute_overlap_args",
+        around_compute_overlap_args,
+        HookType.AROUND,
+    )
     if is_hcu():
         from sglang.srt.layers.moe import utils as moe_utils
 

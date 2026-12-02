@@ -115,3 +115,17 @@ def should_remap_pd_dsa_seed_to_local_slots(
         and server_args.attn_cp_size == 1
         and not hcu_glm5_no_kpool
     )
+
+
+def uses_glm5_flash_int4_kpool(server_args, hf_config) -> bool:
+    config = getattr(hf_config, "text_config", None) or hf_config
+    return (
+        is_glm5_next_hcu(config)
+        and getattr(config, "hidden_size", None) == 4096
+        and getattr(config, "n_routed_experts", None) == 288
+        and getattr(config, "qk_rope_head_dim", None) == 0
+        and get_dsa_index_kpool(config) == 4
+        and server_args.quantization == "slimquant_w4a8"
+        and server_args.dcp_size == 1
+        and server_args.kv_cache_dtype == "fp8_e4m3"
+    )

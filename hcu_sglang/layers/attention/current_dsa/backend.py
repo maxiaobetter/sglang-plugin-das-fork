@@ -543,12 +543,15 @@ class DeepseekSparseAttnBackend(
         self.enable_auto_select_prefill_impl = self.dsa_prefill_impl == "flashmla_auto"
         self._hcu_kpool_decode_gather = None
         self._hcu_kpool_gather_workspace = None
-        from hcu_sglang.glm5_next_policy import uses_glm5_flash_fp8_kpool
+        from hcu_sglang.glm5_next_policy import uses_glm5_flash_fp8_kpool, uses_glm5_flash_int4_kpool
 
         if (
             model_runner.server_args.disaggregation_mode in ("null", "decode")
             and model_runner.server_args.attn_cp_size == 1
-            and uses_glm5_flash_fp8_kpool(model_runner.server_args, hf_config)
+            and (
+                uses_glm5_flash_fp8_kpool(model_runner.server_args, hf_config)
+                or uses_glm5_flash_int4_kpool(model_runner.server_args, hf_config)
+            )
             and self.dsa_decode_impl == "flashmla_kv"
             and self.dsa_kv_cache_store_fp8
             and self.kv_cache_dim == 528
@@ -3063,11 +3066,17 @@ class DeepseekSparseAttnBackend(
         return o  # type: ignore
 
     def _resolve_kpool_tail_backend(self, topk_indices, dsa_impl):
+        if (_is_hcu and self.dsa_index_kpool > 1
+                and self.dsa_kv_cache_store_fp8 and dsa_impl == "flashmla_sparse"):
+            return dsa_impl
         if self._hcu_kpool_decode_gather is not None and dsa_impl == "flashmla_sparse":
             return dsa_impl
         return super()._resolve_kpool_tail_backend(topk_indices, dsa_impl)
 
     def _check_kpool_tail_backend(self, topk_indices, dsa_impl, phase):
+        if (_is_hcu and self.dsa_index_kpool > 1 and self.dsa_kv_cache_store_fp8
+                and dsa_impl == "flashmla_sparse" and phase == "prefill"):
+            return
         if self._hcu_kpool_decode_gather is not None and dsa_impl in (
             "flashmla_kv",
             "flashmla_sparse",
@@ -3158,8 +3167,13 @@ class DeepseekSparseAttnBackend(
             sink_input[:num_heads].copy_(attn_sink)
 
         # indices shape must be (s_q, h_kv=1, topk), keep h_kv=1 unchanged
-        if self._hcu_kpool_decode_gather is not None:
-            page_table_1 = self._pad_hcu_kpool_indices(page_table_1)
+        if _is_hcu and self.dsa_index_kpool > 1:
+            width = self.dsa_index_topk + self.dsa_index_kpool - 1
+            if page_table_1.shape[-1] != width:
+                raise ValueError("HCU KPool sparse prefill index width mismatch")
+            page_table_1 = torch.nn.functional.pad(
+                page_table_1, (0, (-width) % 64), value=-1
+            )
             topk_length = None
         indices_input = page_table_1.unsqueeze(1)
 

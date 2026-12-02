@@ -774,7 +774,14 @@
     "sglang.srt.speculative.uno_utils.sample_uno_tree_target_tokens",
     "sglang.srt.utils.common.get_cuda_graph_batch_size_alignment",
     "sglang.srt.utils.hf_transformers.processor.get_processor",
-    "uvicorn.run"
+    "uvicorn.run",
+    "sglang.srt.layers.attention.dsa.dsa_indexer_kpool.IndexerKPool",
+    "sglang.srt.layers.attention.dsa.kpool_fp8_index.kpool_assemble_softmax_rotate_write_cache",
+    "sglang.srt.layers.attention.dsa.kpool_fp8_index.kpool_decode_update_and_maybe_write_cache",
+    "sglang.srt.layers.attention.dsa.kpool_fp8_index.kpool_softmax_rotate_write_cache",
+    "sglang.srt.layers.attention.dsa.kpool_fp8_index.kpool_write_tail_and_maybe_compress",
+    "sglang.srt.models.deepseek_v2.IndexerKPool",
+    "sglang.srt.batch_overlap.single_batch_overlap.compute_overlap_args"
   ],
   "named_resolution_hooks": [
     "handle_a2a_moe",

@@ -5095,3 +5095,43 @@ CPU 回归覆盖普通 target 搭配 SlimQuant draft 的整组预检，以及 wo
 但完整工具套件未全部通过。独立 Torch 张量与 tokenizer 回归使用另一个配有
 实际依赖的 CPU 测试解释器运行，不能混为同一测试环境。
 GPU 服务、Graph、完整精度和性能未重测，不外推 CPU 回归结论。
+
+## 2026-12-02 GLM5-Next E/NextN SlimQuant加载过滤前置
+
+NMZ旧DTK容器组合官方v0.5.22、adapter 2e3c53c、plugin 93fd7067时，NextN/MTP加载重复转换主模型INT4权重。量化registry原先先调用convert_weights，官方模型load_weights随后才过滤视觉/NextN范围，造成大量被丢弃权重仍做CPU nibble重排。
+
+本地修复仅修改plugin量化registry：识别官方GLM5-Next模型MRO，将其已有encoder_only/language_only及NextN层前缀筛选提前到转换器之前，保持生成器惰性；不改数值转换、量化provider选择及其他模型路径。新增6项CPU回归覆盖MTP两种checkpoint前缀、层号边界、视觉/语言筛选、完整模型及其他模型/provider不变。未新增Hook目标。
+
+验证：6项CPU回归通过；完整GPU E/P/D重启与请求验证进行中，未宣称精度/性能通过。机器路径与启动证据另存任务工作目录newcode/STARTUP-NOTES.md和logs，基线registry.py已在仓库外备份。未提交或push。
+
+同轮补充：最终完整resolve实测基线page_size=64；不能把上游日志中间值256当作最终值。backend将逻辑页除以KPool倍率4，逻辑64导致物理16，写入计划要求物理64。撤回中间强制逻辑64的尝试，在原模型策略中为HCU GLM5-Next SlimQuant KPool设置逻辑页64*kpool，保留其他模型及FP8原分支。新增5项CPU策略回归，与加载筛选合计11项通过。完整参数resolve及GPU Graph验证进行中。P自动KV容量出现OOM，本轮仅在任务启动脚本中显式限制max-total-tokens=1048576，自动预算根因未闭环。
+
+### 2026-12-02：NMZ gfx936 KPool 与混合 HiCache 启动兼容（验证中）
+
+- 目标仍为官方 `baa9befa`、adapter `2e3c53c6` 与 plugin `93fd7067` 组合，使用旧 DTK2604 容器；硬件为 BW1000/gfx936。没有扩大原生 FP8 架构白名单。
+- P 端脚本中的 HiCache `layer_first` 与官方 Mamba host pool 支持范围不符，部署脚本改用其支持的 `page_first`；保持 HiCache、CP8、MTP 和容量限制，不以关闭缓存绕开断言。
+- 旧原生 GLM5-Next KPool 的压缩键实际为 INT8 + FP32 scale，厂商 MQA 消费该 ABI。当前 plugin 的通用 DSA 已有 INT8 cache，但 KPool 子类仍接官方 FP8 writer/reader，导致 BF16 cache 与 scaled-cache 消费者冲突。
+- 在 gfx936 压缩 KPool、物理 Index-K 页64的范围内由框架选择已有 INT8 cache 模式；其他路径保留已有选择。新增 `current_dsa/kpool_indexer.py` 连接厂商 MQA；`kpool_int8_kernels.py` 从固定官方 `kpool_fp8_index.py` 抽取必要写入函数，保留规划/尾环语义，量化改为旧实现的对称 INT8、127限幅、半值远离零舍入。官方工作树未修改，部署不动态导入旧 fork。
+- Prefill 默认保留 BF16 query，Decode/verify 使用厂商 per-token INT8 query。HCU Q/K 投影暂使用官方单流数学路径，压缩写入与 query 量化的流同步仍保留；这不是性能等价验收。
+- 已执行：11项既有CPU回归；GPU压缩写入/读回与参考一致（两种scale策略、跨物理页边界）；变更输入的Graph回放；厂商INT8 paged MQA；实际官方 target-verify 方法的双流压缩写入Graph回放（投影输入以小张量替代）。证据位于部署工作根目录 `newcode/logs/kpool-int8-probe*.log`。
+- 待完成：完整 Q/K/head-gate/top-k 边界补测、P/D统一补丁重启、完整服务Graph与文本/图片请求、精度及性能。小张量探针不替代真实模型验证；更改未commit或push。
+
+补充验证：完整Q/K投影及head-gate量化、group_topk=512的paged top-k Graph、INT8/BF16 ragged MQA已通过；真实 `HybridLinearKVPool` 的层号映射与格式分发已接入探针，完整小张量KPool verify（投影到top-k）变更输入后Graph回放通过。首次两处探针配置错误（遗漏Hadamard归一化、group_topk=2不在支持集合）与不完整Hybrid测试fixture均保留失败日志，不记作运行时回归。最终P/D验证轮于16:30/16:31启动；全模型服务仍待验收。文档导览仅执行CLI重建/一致性检查，未做浏览器渲染验收。
+
+后续全模型验证暴露两处下游接线差异（仍未全通过）：D已越过scaled-cache错误，Graph在KPool尾部索引后端guard失败；既有LightOp 528-byte gather只由FP8权重模型策略启用，增加独立INT4模型策略，保持缓存格式/尺寸/并行限定。小张量零缓存gather与Graph通过，不等于非零缓存数学精度验收。P通过page_first HiCache创建后在warmup被官方SM判断重定向至FA3，RAGGED页表未定义；HCU packed KV的sparse Prefill保留厂商分支并按64对齐尾部索引宽度，数值参考检查与整机复测待完成。D于16:56重启，P失败日志保留。
+
+### 2026-12-02: W8A8 NextN DeepEP weight preparation
+
+The full D run completed target-verify graphs, then failed in the NextN draft graph because masked INT8 weights were absent. Mixed SlimQuant selects the official W8A8Int8MoEMethod for the NextN experts. DeepEP execution had been configured for the HCU INT8 consumer, but the official weight processing method did not call the existing HCU packing producer.
+
+The existing W8A8 weight-processing Hook now retains the effective original method first and prepares weights only for layers already selected for HCU INT8 DeepGEMM. Explicit LightOp, MoriDAS and unselected layers retain their existing paths. No duplicate Hook registration was retained. The target is already present in the source alignment contract; no duplicate target was added. The actual official method reproduced the missing masked-weight assertion before this change. Four CPU routing/order checks pass. The final single-Hook version passes the actual official W8A8 method producer, two-stage masked MoE reference comparison, and changed-input Graph replay on small tensors. Full D restart began at 17:29; full service, requests, and precision/performance remain pending.
+
+The P sparse Prefill reference probe passed with the actual 64-head specification and padded tail indices. This does not validate full-model requests. P restarted at 17:05; failed-round HTTP/tokenizer remnants were later cleared with explicit user authorization. The D failure log is retained before the next restart.
+
+### 2026-12-02: flat DeepEP normal dispatch and SBO
+
+P warmup reached MoE after the sparse-attention routing fix, then failed when compute_overlap_args unpacked the flat normal-dispatch tensor as expert-major rank 3. The old native image has a dimension guard before that unpack. The plugin adds a narrow HCU rank-2 guard to the existing batch_overlap registration chain, returning no combine/down-GEMM overlap arguments while preserving the SBO deployment flag and shared-expert execution. Rank-3 low-latency tensors and non-HCU calls delegate to the effective original; other malformed shapes still raise. Four CPU gate/delegation/error checks pass. Actual Hook application and the pre-imported deepseek_v2 consumer alias passed; the unwrapped official function reproduces the flat-tensor unpack error. P restarted at 17:36 with this guard and the W8A8 producer fix. Full warmup, requests and precision/performance remain pending.
+
+Full D run update at 17:49: all eight target-verify graphs and draft decode/extend graphs completed. Actual normal-dispatch W8A8 weight preparation and two-stage MoE GPU reference comparison also passed on small tensors (w8a8-normal-probe.log). E/P/D health and router requests remain pending.
+
+Final NMZ startup verification at 18:30: E/P/D health checks are 200. All target-verify and NextN draft decode/extend graphs completed again. Sixteen D tokenizer HTTP workers from the same spawn batch survived without restarts after the launch health-check timeout was raised from 10s to 300s in the deployment environment. This is a startup-supervision setting, not a compute-route switch. Router retained open circuits after D restart; restarting only the task Router cleared them. Final text request returned 42 in 3.35s, image request returned red in 2.27s; both HTTP 200 with normal stop. These are two smoke requests, not precision-dataset or performance acceptance. Source changes remain uncommitted/unpushed. The standalone deployment monitor continues at 30-second intervals with bounded log rotation; browser guide rendering remains unverified.
