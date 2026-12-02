@@ -5095,3 +5095,9 @@ CPU 回归覆盖普通 target 搭配 SlimQuant draft 的整组预检，以及 wo
 但完整工具套件未全部通过。独立 Torch 张量与 tokenizer 回归使用另一个配有
 实际依赖的 CPU 测试解释器运行，不能混为同一测试环境。
 GPU 服务、Graph、完整精度和性能未重测，不外推 CPU 回归结论。
+
+## GLM-5.3-Flash Channel FP8 的 Prefill 单批次重叠
+
+r23 的 E1/P8/D4 TCP 实验在宿主上额外挂载了两份 MoE 补丁。Plugin 已在 HCU 上为 MoE 初始化保留物理后端判定，避免触发 NVIDIA SM90 限制。本次在同一注册入口补齐另一项保护。DeepEP normal 返回二维 token 张量时跳过需要三维专家布局的 combine/down GEMM overlap 参数，保留 SBO 开关及三维输入的宿主行为。
+
+历史真实请求使用了挂载补丁，当前分支仍需在无宿主覆盖的 P 端核对 warmup 和各 rank 实际调用。

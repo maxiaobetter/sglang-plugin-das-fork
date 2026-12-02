@@ -20,6 +20,12 @@ def around_enable_combine_down_gemm(original: Callable[..., bool], cls: type) ->
     return original(cls)
 
 
+def around_compute_overlap_args(original, dispatch_output, alt_stream):
+    if dispatch_output.hidden_states.dim() != 3:
+        return None, None, {}
+    return original(dispatch_output, alt_stream)
+
+
 def register_hooks() -> None:
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
@@ -29,6 +35,11 @@ def register_hooks() -> None:
         # Keep the override in this module. HookRegistry propagates wrapped
         # functions to modules that imported the same detection predicate.
         moe_utils.is_cuda = _hcu_moe_is_cuda
+        HookRegistry.register(
+            "sglang.srt.batch_overlap.single_batch_overlap.compute_overlap_args",
+            around_compute_overlap_args,
+            HookType.AROUND,
+        )
     HookRegistry.register(
         "sglang.srt.batch_overlap.single_batch_overlap."
         "SboFlags.enable_combine_down_gemm_two_stream_overlap",
