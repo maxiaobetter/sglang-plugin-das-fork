@@ -5135,3 +5135,9 @@ P warmup reached MoE after the sparse-attention routing fix, then failed when co
 Full D run update at 17:49: all eight target-verify graphs and draft decode/extend graphs completed. Actual normal-dispatch W8A8 weight preparation and two-stage MoE GPU reference comparison also passed on small tensors (w8a8-normal-probe.log). E/P/D health and router requests remain pending.
 
 Final NMZ startup verification at 18:30: E/P/D health checks are 200. All target-verify and NextN draft decode/extend graphs completed again. Sixteen D tokenizer HTTP workers from the same spawn batch survived without restarts after the launch health-check timeout was raised from 10s to 300s in the deployment environment. This is a startup-supervision setting, not a compute-route switch. Router retained open circuits after D restart; restarting only the task Router cleared them. Final text request returned 42 in 3.35s, image request returned red in 2.27s; both HTTP 200 with normal stop. These are two smoke requests, not precision-dataset or performance acceptance. Source changes remain uncommitted/unpushed. The standalone deployment monitor continues at 30-second intervals with bounded log rotation; browser guide rendering remains unverified.
+
+## GLM-5.3-Flash Channel FP8 的 Prefill 单批次重叠
+
+r23 的 E1/P8/D4 TCP 实验在宿主上额外挂载了两份 MoE 补丁。Plugin 已在 HCU 上为 MoE 初始化保留物理后端判定，避免触发 NVIDIA SM90 限制。本次在同一注册入口补齐另一项保护。DeepEP normal 返回二维 token 张量时跳过需要三维专家布局的 combine/down GEMM overlap 参数，保留 SBO 开关及三维输入的宿主行为。
+
+历史真实请求使用了挂载补丁，当前分支仍需在无宿主覆盖的 P 端核对 warmup 和各 rank 实际调用。
