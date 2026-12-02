@@ -151,6 +151,29 @@ def around_verify_quantization(original: Callable[..., Any], model_config):
         module.is_hip = original_is_hip
 
 
+def _select_glm5next_weights(weights, model):
+    model_types = {(cls.__module__, cls.__name__) for cls in type(model).__mro__}
+    if (
+        "sglang.srt.models.glm5_next_nextn",
+        "Glm5NextForConditionalGenerationNextN",
+    ) in model_types:
+        layer_id = model.config.num_hidden_layers
+        prefixes = (
+            f"model.layers.{layer_id}.",
+            f"model.language_model.layers.{layer_id}.",
+        )
+        return ((name, tensor) for name, tensor in weights if name.startswith(prefixes))
+    if (
+        "sglang.srt.models.glm5_next",
+        "Glm5NextForConditionalGeneration",
+    ) in model_types:
+        if getattr(model, "encoder_only", False):
+            return ((name, tensor) for name, tensor in weights if "visual" in name)
+        if getattr(model, "language_only", False):
+            return ((name, tensor) for name, tensor in weights if "visual" not in name)
+    return weights
+
+
 def around_get_all_weights(original, loader, model_config, model):
     weights = original(loader, model_config, model)
     quant_config = getattr(model, "quant_config", None)
@@ -159,7 +182,7 @@ def around_get_all_weights(original, loader, model_config, model):
         type(quant_config).__module__.startswith("hcu_sglang.layers.quantization.")
         and callable(converter)
     ):
-        return converter(weights)
+        return converter(_select_glm5next_weights(weights, model))
     return weights
 
 
