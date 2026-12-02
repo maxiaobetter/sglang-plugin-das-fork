@@ -5098,6 +5098,6 @@ GPU 服务、Graph、完整精度和性能未重测，不外推 CPU 回归结论
 
 ## GLM-5.3-Flash Channel FP8 的 Prefill 单批次重叠
 
-r23 的 E1/P8/D4 TCP 实验在宿主上额外挂载了两份 MoE 补丁。Plugin 已在 HCU 上为 MoE 初始化保留物理后端判定，避免触发 NVIDIA SM90 限制。本次在同一注册入口补齐另一项保护。DeepEP normal 返回二维 token 张量时跳过需要三维专家布局的 combine/down GEMM overlap 参数，保留 SBO 开关及三维输入的宿主行为。
+r23 的 E1/P8/D4 TCP 实验在宿主上额外挂载了两份 MoE 补丁。Plugin 已在 HCU 上为 MoE 初始化保留物理后端判定，避免触发 NVIDIA SM90 限制。本次在同一注册入口补齐另一项保护。该保护回移上游 main #81 的 DeepEP normal 语义。通过 0.5.22 的 dispatch format 同时识别宿主和插件输出类型，normal 必须返回二维 token 张量，此时跳过 combine/down GEMM overlap 参数。其他 dispatch 格式委托宿主，保留 SBO 开关。
 
 历史真实请求使用了挂载补丁，当前分支仍需在无宿主覆盖的 P 端核对 warmup 和各 rank 实际调用。
