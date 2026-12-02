@@ -21,7 +21,11 @@ def around_enable_combine_down_gemm(original: Callable[..., bool], cls: type) ->
 
 
 def around_compute_overlap_args(original, dispatch_output, alt_stream):
-    if dispatch_output.hidden_states.dim() == 2:
+    from sglang.srt.layers.moe.token_dispatcher.base import DispatchOutputChecker
+
+    if DispatchOutputChecker.format_is_deepep_normal(dispatch_output):
+        if dispatch_output.hidden_states.ndim != 2:
+            raise ValueError("HCU normal dispatch requires flat token activations")
         return None, None, {}
     return original(dispatch_output, alt_stream)
 
