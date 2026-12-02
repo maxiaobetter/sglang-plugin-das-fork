@@ -2,11 +2,55 @@ from typing import Optional, Tuple
 import torch
 import triton
 import triton.language as tl
-from sglang.srt.layers.attention.dsa.kpool_fp8_index import BLOCK_SIZE_K, INDEX_HEAD_DIM, KPOOL_SCORE_DTYPES, kpool_max_closed_pools
+from sglang.srt.layers.attention.dsa.kpool_fp8_index import (
+    BLOCK_SIZE_K,
+    INDEX_HEAD_DIM,
+    KPOOL_SCORE_DTYPES,
+    _gather_index_k_scale_prefix_into_kernel,
+    kpool_max_closed_pools,
+)
 
 
 def _preshuffle_tile():
     return 0
+
+
+def gather_index_k_scale_prefix_into(
+    pool,
+    buf: torch.Tensor,
+    page_indices: torch.Tensor,
+    seq_len: int,
+    k_out: torch.Tensor,
+    scale_out: torch.Tensor,
+) -> None:
+    assert buf.dtype == torch.uint8
+    assert page_indices.dtype in (torch.int32, torch.int64)
+    assert k_out.dtype == torch.uint8
+    assert scale_out.dtype == torch.float32
+    assert pool.index_page_size == BLOCK_SIZE_K
+    assert k_out.shape[0] >= seq_len
+    assert k_out.shape[1] == INDEX_HEAD_DIM
+    assert scale_out.shape[0] >= seq_len
+    assert buf.is_contiguous()
+    assert page_indices.is_contiguous()
+    assert k_out.is_contiguous()
+    assert scale_out.is_contiguous()
+    if seq_len == 0:
+        return
+
+    _gather_index_k_scale_prefix_into_kernel[(seq_len,)](
+        buf,
+        buf.view(torch.float32),
+        page_indices,
+        k_out,
+        scale_out,
+        PAGE_SIZE=pool.index_page_size,
+        BUF_NUMEL_PER_PAGE=buf.shape[1],
+        PRESHUFFLE_TILE=_preshuffle_tile(),
+        HEAD_DIM=INDEX_HEAD_DIM,
+        S_OFFSET_NBYTES_IN_PAGE=pool.index_page_size * INDEX_HEAD_DIM,
+        BLOCK_D=triton.next_power_of_2(INDEX_HEAD_DIM),
+    )
 
 
 @triton.jit

@@ -5141,3 +5141,9 @@ Final NMZ startup verification at 18:30: E/P/D health checks are 200. All target
 r23 的 E1/P8/D4 TCP 实验在宿主上额外挂载了两份 MoE 补丁。Plugin 已在 HCU 上为 MoE 初始化保留物理后端判定，避免触发 NVIDIA SM90 限制。本次在同一注册入口补齐另一项保护。该保护回移上游 main #81 的 DeepEP normal 语义。通过 0.5.22 的 dispatch format 同时识别宿主和插件输出类型，normal 必须返回二维 token 张量，此时跳过 combine/down GEMM overlap 参数。其他 dispatch 格式委托宿主，保留 SBO 开关。
 
 历史真实请求使用了挂载补丁，当前分支仍需在无宿主覆盖的 P 端核对 warmup 和各 rank 实际调用。
+
+## BW1000 压缩 KPool 的读写与回退
+
+Indexer 和压缩写入、prefix gather 按实际池的 INT8 格式选择实现。其余池通过原生类方法处理，避免 HookRegistry 重绑模块别名后发生递归。INT8 按物理页行顺序读写键与 FP32 scale；layer-split 写入遵循所属 rank 和远端缓冲的已有规则。容量估算与分配使用相同页布局，工作区按物理索引页计算。BW1000 Flash SlimQuant INT4 的稀疏 Prefill 分发和页大小设置限定在对应模型与硬件。
+
+本次 CPU 核验覆盖 HookRegistry 替换后的原生回退、跨页 INT8 读写参数、分层缓存 owner 与 non-owner 的写入、容量计算及页策略。此前启动冒烟记录对应旧提交；当前提交仍需分别核对 BW1000 INT4 与 gfx938 Flash FP8 的真实 Prefill、Decode、MTP 及 Graph 换输入重放。

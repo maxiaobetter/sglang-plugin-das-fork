@@ -74,13 +74,15 @@ def register_hooks():
     ):
         HookRegistry.register(target, kpool_indexer.IndexerKPool, HookType.REPLACE)
     for name in (
-        "kpool_softmax_rotate_write_cache", "kpool_decode_update_and_maybe_write_cache",
-        "kpool_assemble_softmax_rotate_write_cache", "kpool_write_tail_and_maybe_compress",
+        "gather_index_k_scale_prefix_into",
+        "kpool_softmax_rotate_write_cache",
+        "kpool_decode_update_and_maybe_write_cache",
+        "kpool_assemble_softmax_rotate_write_cache",
+        "kpool_write_tail_and_maybe_compress",
     ):
         def dispatch(original, *args, _name=name, **kwargs):
             pool = kwargs.get("pool", args[0] if args else None)
-            index_pool = getattr(pool, "full_kv_pool", pool)
-            if getattr(index_pool, "use_int8_index_k_cache", False):
+            if kpool_indexer.uses_int8_index_k_cache(pool):
                 return getattr(kpool_int8_kernels, _name)(*args, **kwargs)
             return original(*args, **kwargs)
         HookRegistry.register(

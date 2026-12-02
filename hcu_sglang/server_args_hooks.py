@@ -98,25 +98,19 @@ def after_deepseek_family_overrides(
     if not is_hcu():
         return result
     from hcu_sglang.glm5_next_policy import (
-        is_glm5_next_hcu,
         uses_glm5_flash_fp8_kpool,
+        uses_glm5_flash_int4_kpool,
     )
-    from sglang.srt.configs.model_config import get_dsa_index_kpool, is_deepseek_dsa
+    from sglang.srt.configs.model_config import is_deepseek_dsa
 
     if not is_deepseek_dsa(hf_config):
         return result
 
-    index_kpool = get_dsa_index_kpool(hf_config)
-    if (
-        is_glm5_next_hcu(hf_config)
-        and server_args.quantization == "slimquant_w4a8"
-        and index_kpool > 1
-    ):
-        result["page_size"] = 64 * index_kpool
-    else:
-        result["page_size"] = (
-            256 if uses_glm5_flash_fp8_kpool(server_args, hf_config) else 64
-        )
+    uses_flash_kpool = (
+        uses_glm5_flash_fp8_kpool(server_args, hf_config)
+        or uses_glm5_flash_int4_kpool(server_args, hf_config)
+    )
+    result["page_size"] = 256 if uses_flash_kpool else 64
     return result
 
 

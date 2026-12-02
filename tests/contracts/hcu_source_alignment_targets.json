@@ -777,6 +777,7 @@
     "sglang.srt.utils.hf_transformers.processor.get_processor",
     "uvicorn.run",
     "sglang.srt.layers.attention.dsa.dsa_indexer_kpool.IndexerKPool",
+    "sglang.srt.layers.attention.dsa.kpool_fp8_index.gather_index_k_scale_prefix_into",
     "sglang.srt.layers.attention.dsa.kpool_fp8_index.kpool_assemble_softmax_rotate_write_cache",
     "sglang.srt.layers.attention.dsa.kpool_fp8_index.kpool_decode_update_and_maybe_write_cache",
     "sglang.srt.layers.attention.dsa.kpool_fp8_index.kpool_softmax_rotate_write_cache",

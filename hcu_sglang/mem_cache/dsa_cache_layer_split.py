@@ -39,7 +39,6 @@ from typing import TYPE_CHECKING, Any, Optional
 
 import torch
 
-from sglang.kernels.ops.attention.dsa import index_buf_accessor
 from hcu_sglang.mem_cache.dsa_index_cache_mode import (
     IndexKCacheMode,
     quantize_and_store_index_k_int8,
@@ -300,10 +299,11 @@ class LayerSplitIndexKeyCache(IndexKeyCache):
         if loc.numel() == 0:
             return
 
+        page_size = self.pool.index_page_size if self.pool.use_int8_index_k_cache else self.pool.page_size
         local_buffer = self.buffer[self.pool._get_indexer_cache_index(layer_id)]
-        page_indices = torch.div(loc, self.pool.page_size, rounding_mode="floor")
-        token_offsets = loc % self.pool.page_size
-        k_bytes_per_page = self.pool.page_size * self.pool.index_head_dim
+        page_indices = torch.div(loc, page_size, rounding_mode="floor")
+        token_offsets = loc % page_size
+        k_bytes_per_page = page_size * self.pool.index_head_dim
         scale_bytes_per_token = (
             self.pool.index_head_dim
             // self.pool.quant_block_size
@@ -311,18 +311,18 @@ class LayerSplitIndexKeyCache(IndexKeyCache):
         )
 
         local_k = local_buffer[:, :k_bytes_per_page].view(
-            -1, self.pool.page_size, self.pool.index_head_dim
+            -1, page_size, self.pool.index_head_dim
         )
         remote_k = self.remote_buffer[:, :k_bytes_per_page].view(
-            -1, self.pool.page_size, self.pool.index_head_dim
+            -1, page_size, self.pool.index_head_dim
         )
         remote_k[page_indices, token_offsets] = local_k[page_indices, token_offsets]
 
         local_scale = local_buffer[:, k_bytes_per_page:].view(
-            -1, self.pool.page_size, scale_bytes_per_token
+            -1, page_size, scale_bytes_per_token
         )
         remote_scale = self.remote_buffer[:, k_bytes_per_page:].view(
-            -1, self.pool.page_size, scale_bytes_per_token
+            -1, page_size, scale_bytes_per_token
         )
         remote_scale[page_indices, token_offsets] = local_scale[
             page_indices, token_offsets
@@ -338,7 +338,8 @@ class LayerSplitIndexKeyCache(IndexKeyCache):
     ):
         buf = self.get_buffer(layer_id)
         self.pool.prefetch_kv_buffer(layer_id)
-        return index_buf_accessor.GetKAndS.execute(
+        getter = self._k_and_scale_reader()
+        return getter(
             self.pool,
             buf,
             page_indices=page_indices,
@@ -359,8 +360,7 @@ class LayerSplitIndexKeyCache(IndexKeyCache):
         if not (
             self.pool._compact_index_k_enabled and self.pool._is_layer_owned(layer_id)
         ):
-            index_buf_accessor.SetKAndS.execute(
-                pool=self.pool,
+            self._store_quantized_buffer(
                 buf=self.remote_buffer,
                 loc=self.pool.translate_index_k_write_loc(layer_id, loc),
                 index_k=index_k,
@@ -414,7 +414,7 @@ class LayerSplitIndexKeyCache(IndexKeyCache):
                 index_k,
                 self.remote_buffer,
                 self.pool.translate_index_k_write_loc(layer_id, loc),
-                page_size=self.pool.page_size,
+                page_size=self.pool.index_page_size,
                 int8_k=remote_int8_k,
                 fp32_scales=remote_fp32_scales,
             )
@@ -427,7 +427,7 @@ class LayerSplitIndexKeyCache(IndexKeyCache):
             index_k,
             self.buffer[cache_idx],
             loc,
-            page_size=self.pool.page_size,
+            page_size=self.pool.index_page_size,
             int8_k=local_int8_k,
             fp32_scales=local_fp32_scales,
         )

@@ -3,7 +3,6 @@ import torch
 from lightop import attention as lightop_attention
 from lightop.quant import per_token_quant_int8
 from sglang.srt.layers.attention.dsa import dsa_indexer_kpool as N
-from hcu_sglang.mem_cache.dsa_index_cache_mode import is_hcu_gfx936
 
 
 def quantize_query(query, block_size, scale_fmt):
@@ -14,27 +13,24 @@ def retain_bf16_query(query, block_size, scale_fmt):
     return query, torch.ones((*query.shape[:-1], 1), device=query.device, dtype=torch.float32)
 
 
-NativeIndexerKPool = N.IndexerKPool
+def uses_int8_index_k_cache(pool):
+    index_pool = getattr(pool, "full_kv_pool", pool)
+    return getattr(index_pool, "use_int8_index_k_cache", False)
 
 
-class IndexerKPool(NativeIndexerKPool):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._hcu_int8_kpool = is_hcu_gfx936()
-
+class IndexerKPool(N.IndexerKPool):
     def _get_q_k_bf16(self, q_lora, x, positions, enable_dual_stream, forward_batch,
                       precompute_compress_gate=False, precompute_head_gate=False):
-        if not self._hcu_int8_kpool:
+        if not uses_int8_index_k_cache(N.get_token_to_kv_pool()):
             return super()._get_q_k_bf16(q_lora, x, positions, enable_dual_stream,
                 forward_batch, precompute_compress_gate, precompute_head_gate)
         return super()._get_q_k_bf16(q_lora, x, positions, False, forward_batch, False, False)
 
     def _get_topk_paged(self, forward_batch, layer_id, q_fp8, weights, metadata):
-        if not self._hcu_int8_kpool:
-            return super()._get_topk_paged(forward_batch, layer_id, q_fp8, weights, metadata)
         pool = N.get_token_to_kv_pool()
-        index_pool = getattr(pool, "full_kv_pool", pool)
-        assert index_pool.use_int8_index_k_cache and pool.index_page_size == 64
+        if not uses_int8_index_k_cache(pool):
+            return super()._get_topk_paged(forward_batch, layer_id, q_fp8, weights, metadata)
+        assert pool.index_page_size == 64
         block_tables = metadata.get_page_table_64()
         mode = forward_batch.forward_mode
         seqlens = metadata.get_seqlens_expanded() if (mode.is_target_verify() or mode.is_draft_extend_v2()) else metadata.get_seqlens_int32()
@@ -53,11 +49,11 @@ class IndexerKPool(NativeIndexerKPool):
             page_table=pages, topk_offsets=offsets, page_table_row_index=row_index,
             out_rows=total_rows if total_rows != n_real else None)
 
-    @staticmethod
-    def _fp8_mqa_logits(q_fp8, k_fp8, k_scale, weights, starts, ends, *, clean_logits):
-        if not is_hcu_gfx936():
-            return NativeIndexerKPool._fp8_mqa_logits(q_fp8, k_fp8, k_scale, weights,
-                starts, ends, clean_logits=clean_logits)
+    def _fp8_mqa_logits(self, q_fp8, k_fp8, k_scale, weights, starts, ends, *, clean_logits):
+        if not uses_int8_index_k_cache(N.get_token_to_kv_pool()):
+            return super()._fp8_mqa_logits(
+                q_fp8, k_fp8, k_scale, weights, starts, ends, clean_logits=clean_logits
+            )
         key = k_fp8.view(torch.int8)
         if q_fp8.dtype == torch.bfloat16:
             key = (key.float() * k_scale.reshape(-1, 1)).bfloat16().unsqueeze(1)
@@ -70,7 +66,7 @@ class IndexerKPool(NativeIndexerKPool):
             clean_logit=clean_logits)
 
     def _forward_cuda_impl(self, x: N.torch.Tensor, q_lora: N.torch.Tensor, positions: N.torch.Tensor, forward_batch: N.ForwardBatch, layer_id: int, return_indices: bool=True) -> N.Optional[N.torch.Tensor]:
-        if not self._hcu_int8_kpool:
+        if not uses_int8_index_k_cache(N.get_token_to_kv_pool()):
             return super()._forward_cuda_impl(x, q_lora, positions, forward_batch, layer_id, return_indices)
         act_quant = quantize_query
         if forward_batch.forward_mode.is_extend_without_speculative():

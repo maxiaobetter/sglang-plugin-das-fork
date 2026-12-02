@@ -5,7 +5,7 @@ from sglang.srt.runtime_context import get_server_args
 from sglang.srt.configs.model_config import get_dsa_index_kpool
 from sglang.srt.environ import envs
 from sglang.srt.utils import is_cuda
-from hcu_sglang.utils.detection import is_hcu
+from hcu_sglang.utils.detection import get_gcn_arch, is_hcu
 
 
 def is_glm5_next_hcu(config) -> bool:
@@ -126,6 +126,5 @@ def uses_glm5_flash_int4_kpool(server_args, hf_config) -> bool:
         and getattr(config, "qk_rope_head_dim", None) == 0
         and get_dsa_index_kpool(config) == 4
         and server_args.quantization == "slimquant_w4a8"
-        and server_args.dcp_size == 1
-        and server_args.kv_cache_dtype == "fp8_e4m3"
+        and get_gcn_arch().split(":", 1)[0] == "gfx936"
     )
