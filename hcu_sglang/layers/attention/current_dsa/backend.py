@@ -545,19 +545,31 @@ class DeepseekSparseAttnBackend(
         self.enable_auto_select_prefill_impl = self.dsa_prefill_impl == "flashmla_auto"
         self._hcu_kpool_decode_gather = None
         self._hcu_kpool_gather_workspace = None
-        from hcu_sglang.glm5_next_policy import uses_glm5_flash_fp8_kpool
+        from hcu_sglang.glm5_next_policy import (
+            uses_glm5_flash_fp8_kpool,
+            uses_glm5_flash_int4_kpool,
+        )
 
-        hcu_kpool_fp8 = (
-            uses_glm5_flash_fp8_kpool(model_runner.server_args, hf_config)
-            and self.dsa_kv_cache_store_fp8
+        packed_kv_layout = (
+            self.dsa_kv_cache_store_fp8
             and self.kv_cache_dim == 528
             and self.kv_lora_rank == 512
             and self.physical_page_size == 64
         )
-        if hcu_kpool_fp8:
+        hcu_kpool_fp8 = (
+            uses_glm5_flash_fp8_kpool(model_runner.server_args, hf_config)
+            and packed_kv_layout
+        )
+        self._hcu_int4_kpool_packed_kv = (
+            packed_kv_layout
+            and model_runner.server_args.dcp_size == 1
+            and model_runner.server_args.kv_cache_dtype == "fp8_e4m3"
+            and uses_glm5_flash_int4_kpool(model_runner.server_args, hf_config)
+        )
+        if hcu_kpool_fp8 or self._hcu_int4_kpool_packed_kv:
             self._hcu_kpool_index_width = self.dsa_index_topk + self.dsa_index_kpool - 1
         if (
-            hcu_kpool_fp8
+            (hcu_kpool_fp8 or self._hcu_int4_kpool_packed_kv)
             and model_runner.server_args.disaggregation_mode in ("null", "decode")
             and model_runner.server_args.attn_cp_size == 1
             and self.dsa_decode_impl == "flashmla_kv"
@@ -2416,11 +2428,16 @@ class DeepseekSparseAttnBackend(
             raise ValueError(
                 "HCU FP8 KPool RAGGED prefill does not support HiSparse"
             )
+        pad_int4_kpool_indices = (
+            phase == "prefill" and getattr(self, "_hcu_int4_kpool_packed_kv", False)
+        )
         dsa_impl = self._resolve_kpool_tail_backend(
-            topk_indices, dsa_impl, kpool_sparse_prefill=kpool_sparse_prefill
+            topk_indices, dsa_impl, kpool_sparse_prefill=kpool_sparse_prefill,
+            int4_sparse_prefill=pad_int4_kpool_indices,
         )
         self._check_kpool_tail_backend(
-            topk_indices, dsa_impl, phase, kpool_sparse_prefill=kpool_sparse_prefill
+            topk_indices, dsa_impl, phase, kpool_sparse_prefill=kpool_sparse_prefill,
+            int4_sparse_prefill=pad_int4_kpool_indices,
         )
 
         if dsa_impl == "trtllm" and not self.use_mha:
@@ -2742,6 +2759,7 @@ class DeepseekSparseAttnBackend(
                     attn_sink=attn_sink,
                     indices_are_sorted=skip_reused_topk_sort,
                     preserve_indices_order=True,
+                    **({"pad_int4_kpool_indices": True} if pad_int4_kpool_indices else {}),
                 )
             return self._forward_flashmla_sparse(
                 q_all=q_all,
@@ -2754,6 +2772,7 @@ class DeepseekSparseAttnBackend(
                 ),
                 attn_sink=attn_sink,
                 indices_are_sorted=skip_reused_topk_sort,
+                **({"pad_int4_kpool_indices": True} if pad_int4_kpool_indices else {}),
             )
         elif dsa_impl == "flashinfer_sparse_mla":
             if q_rope is not None:
@@ -3117,18 +3136,23 @@ class DeepseekSparseAttnBackend(
         return o  # type: ignore
 
     def _resolve_kpool_tail_backend(
-        self, topk_indices, dsa_impl, *, kpool_sparse_prefill=False
+        self, topk_indices, dsa_impl, *, kpool_sparse_prefill=False,
+        int4_sparse_prefill=False
     ):
         if dsa_impl == "flashmla_sparse" and (
-            self._hcu_kpool_decode_gather is not None or kpool_sparse_prefill
+            self._hcu_kpool_decode_gather is not None
+            or kpool_sparse_prefill or int4_sparse_prefill
         ):
             return dsa_impl
         return super()._resolve_kpool_tail_backend(topk_indices, dsa_impl)
 
     def _check_kpool_tail_backend(
-        self, topk_indices, dsa_impl, phase, *, kpool_sparse_prefill=False
+        self, topk_indices, dsa_impl, phase, *, kpool_sparse_prefill=False,
+        int4_sparse_prefill=False
     ):
         if kpool_sparse_prefill or (
+            int4_sparse_prefill and phase == "prefill" and dsa_impl == "flashmla_sparse"
+        ) or (
             self._hcu_kpool_decode_gather is not None
             and dsa_impl in ("flashmla_kv", "flashmla_sparse")
         ):
@@ -3178,6 +3202,7 @@ class DeepseekSparseAttnBackend(
         attn_sink: Optional[torch.Tensor] = None,
         indices_are_sorted: bool = False,
         preserve_indices_order: bool = False,
+        pad_int4_kpool_indices: bool = False,
     ) -> torch.Tensor:
         flash_mla_sparse_fwd = get_flashmla_op("flash_mla_sparse_fwd", is_hcu=_is_hcu)
 
@@ -3218,7 +3243,7 @@ class DeepseekSparseAttnBackend(
             sink_input[:num_heads].copy_(attn_sink)
 
         # indices shape must be (s_q, h_kv=1, topk), keep h_kv=1 unchanged
-        if self._hcu_kpool_decode_gather is not None:
+        if self._hcu_kpool_decode_gather is not None or pad_int4_kpool_indices:
             page_table_1 = self._pad_hcu_kpool_indices(page_table_1)
             topk_length = None
         indices_input = page_table_1.unsqueeze(1)

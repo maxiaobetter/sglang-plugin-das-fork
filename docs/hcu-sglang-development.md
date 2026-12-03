@@ -5515,3 +5515,15 @@ GLM 服务端将分域选择的 tokenizer revision 同时传给宿主与 Hugging
 token 数校验的 CP-local 行数，并验证同址换输入重放。容器实装
 FlashMLA 与 LightOp ABI、八个 P rank 的完整 profile、性能和端到端精度
 仍待设备验证。
+
+## 2026-12-03：Flash SlimQuant INT4 独立增量
+
+本候选基于 [FP8 公共基础 PR #138](https://github.com/HYGON-AI/sglang-plugin-das/pull/138) 的 `3d402a64ae16d865f1971e147cbd128747a9f69e`，从 shared 的 `db9e1c3` 提取 INT4 量化、KPool 与 NextN 接线。先以该公共基础分支为评审目标；待基础合入官方 `release/sglang_v0.5.22` 后再更新候选并调整目标。未重复引入 FP8 多模态、MHC、KDA、tokenizer 并发、Transformers 或导览工具修改；也未包含独立 MegaMoE 和 W4A8 eager prefill 优化。
+
+运行时增量包括 SlimQuant 混合量化 metadata、权重转换及在线更新拒绝、Encode/NextN 转换前筛选、DeepEP HIPC 和 NextN W8A8 权重准备、gfx936 压缩 KPool INT8 读写与层归属，以及逻辑页、物理索引页和容量的一致计算。INT4 权重量化仍可使用 FP8 KV 缓存；共享 `deepep_fp8.py` 入口中的新增逻辑只负责识别 SlimQuant HIPC 方法，不改变 FP8 GEMM 路径。
+
+新版 #138 的 FP8 RAGGED prefill 与 INT4 稀疏路由在同一 backend 中整合，保留既有 FP8 门控、metadata 和索引对齐；INT4 稀疏 guard 放行仅限匹配的 prefill/FlashMLA 路径，其余委托有效原实现。KPool writer/indexer 按实际池格式分派，普通池与分层池使用同一格式判定。
+
+本轮 Python 3.12.15 的 18 项 CPU 回归通过：6 项权重筛选、5 项页策略、7 项路由和池格式选择，覆盖原有 FP8 路由及非 INT4 回退。实际源码中的 INT4 prefill guard 在 decode 和其他后端上仍会委托原 guard。L0（801 份 Python 文件、8 项 Skill）、差异空白和导览快照检查通过。FP8 metadata、top-k 与 prefill 选择、索引 padding 的四个实际方法相对 #138 保持 AST 一致。未修改工具，未重跑先前未通过的 Windows 全量测试套件。
+
+本机缺少 Torch 等配套依赖，连接 bw47 的 SSH 被远端关闭，本轮未重跑需要真实 Torch/SGLang 的 SlimQuant metadata/review 与 FP8 Prefill 完整 CPU 用例。新分支 GPU、Graph、服务、精度和性能均待复验，历史 shared 启动结果不作为本候选验收。浏览器导览渲染、交互与窄屏布局也未验收；CLI 检查不能替代该项。
